@@ -1,0 +1,65 @@
+name: Verify check-in configuration
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+
+      - name: Verify coordinates, CAS login, and schedule query
+        env:
+          CHECKIN_USERNAME: ${{ secrets.CHECKIN_USERNAME }}
+          CHECKIN_PASSWORD: ${{ secrets.CHECKIN_PASSWORD }}
+          CHECKIN_LNG: ${{ secrets.CHECKIN_LNG }}
+          CHECKIN_LAT: ${{ secrets.CHECKIN_LAT }}
+        run: |
+          python - <<'PY'
+          import os
+
+          from api import CheckinClient, DKLB_DEFAULT
+          from auth import cas_login
+
+          for name in ("CHECKIN_USERNAME", "CHECKIN_PASSWORD", "CHECKIN_LNG", "CHECKIN_LAT"):
+              if not os.environ.get(name, "").strip():
+                  raise SystemExit(f"缺少 Secret {name}")
+
+          for name, limit in (("CHECKIN_LNG", 180), ("CHECKIN_LAT", 90)):
+              try:
+                  value = float(os.environ[name])
+              except ValueError:
+                  raise SystemExit(f"{name} 必须是数字") from None
+              if not -limit <= value <= limit:
+                  raise SystemExit(f"{name} 超出合法范围")
+          print("经纬度格式和数值范围检查通过")
+
+          try:
+              token, casual, _, _ = cas_login(
+                  os.environ["CHECKIN_USERNAME"],
+                  os.environ["CHECKIN_PASSWORD"],
+                  captcha_handler=None,
+              )
+          except Exception as exc:
+              raise SystemExit(f"CAS 登录未通过（{type(exc).__name__}）") from None
+          print("CAS 登录成功")
+
+          try:
+              result = CheckinClient(token, casual).query_dkbc(DKLB_DEFAULT)
+          except Exception as exc:
+              raise SystemExit(f"班次查询失败（{type(exc).__name__}）") from None
+          if str(result.get("code")) != "200":
+              raise SystemExit("班次查询未成功")
+          print("班次查询成功")
+          PY
